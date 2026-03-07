@@ -15,3 +15,11 @@ Stop LocalStack:
 ```bash
 docker compose down
 ```
+
+## Initialize Local Resources
+
+```bash
+docker compose up -d
+chmod +x create_resources.sh
+./create_resources.sh
+```
