@@ -26,6 +26,7 @@ class FakeDynamoTable:
     def __init__(self):
         self.put_item_calls = []
         self.get_item_calls = []
+        self.delete_item_calls = []
         self.query_calls = []
         self.scan_calls = []
         self.get_item_result = {}
@@ -38,6 +39,9 @@ class FakeDynamoTable:
     def get_item(self, **kwargs):
         self.get_item_calls.append(kwargs)
         return self.get_item_result
+
+    def delete_item(self, **kwargs):
+        self.delete_item_calls.append(kwargs)
 
     def query(self, **kwargs):
         self.query_calls.append(kwargs)
@@ -254,3 +258,47 @@ def test_get_image_service_returns_metadata_with_download_url(monkeypatch):
             "ExpiresIn": 3600,
         }
     ]
+
+
+def test_delete_image_service_returns_false_when_not_found(monkeypatch):
+    fake_s3 = FakeS3Client()
+    fake_table = FakeDynamoTable()
+    fake_table.get_item_result = {}
+    fake_dynamo = FakeDynamoResource(fake_table)
+
+    monkeypatch.setattr(image_service, "get_s3_client", lambda: fake_s3)
+    monkeypatch.setattr(image_service, "get_dynamodb_resource", lambda: fake_dynamo)
+
+    deleted = image_service.delete_image("missing-id")
+
+    assert deleted is False
+    assert fake_table.get_item_calls == [{"Key": {"imageId": "missing-id"}}]
+    assert fake_table.delete_item_calls == []
+    assert fake_s3.delete_object_calls == []
+
+
+def test_delete_image_service_deletes_s3_and_dynamodb(monkeypatch):
+    fake_s3 = FakeS3Client()
+    fake_table = FakeDynamoTable()
+    fake_table.get_item_result = {
+        "Item": {
+            "imageId": "img-1",
+            "userId": "user-1",
+            "title": "Sample",
+            "tags": ["cat"],
+            "s3Key": "images/img-1.png",
+            "createdAt": "2026-03-08T00:00:00+00:00",
+        }
+    }
+    fake_dynamo = FakeDynamoResource(fake_table)
+
+    monkeypatch.setattr(image_service, "get_s3_client", lambda: fake_s3)
+    monkeypatch.setattr(image_service, "get_dynamodb_resource", lambda: fake_dynamo)
+
+    deleted = image_service.delete_image("img-1")
+
+    assert deleted is True
+    assert fake_s3.delete_object_calls == [
+        {"Bucket": "image-service-bucket", "Key": "images/img-1.png"}
+    ]
+    assert fake_table.delete_item_calls == [{"Key": {"imageId": "img-1"}}]

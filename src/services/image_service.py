@@ -103,3 +103,19 @@ def get_image(image_id: str):
         **metadata,
         "downloadUrl": download_url,
     }
+
+
+def delete_image(image_id: str) -> bool:
+    dynamodb = get_dynamodb_resource()
+    s3_client = get_s3_client()
+    table = dynamodb.Table(DYNAMODB_TABLE_NAME)
+
+    result = table.get_item(Key={"imageId": image_id})
+    item = result.get("Item")
+    if not item:
+        return False
+
+    metadata = _to_image_metadata(item)
+    s3_client.delete_object(Bucket=S3_BUCKET_NAME, Key=metadata["s3Key"])
+    table.delete_item(Key={"imageId": image_id})
+    return True
