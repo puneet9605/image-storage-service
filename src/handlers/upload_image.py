@@ -1,10 +1,7 @@
 import base64
 import json
-import uuid
-from datetime import datetime, timezone
 
-from src.config import DYNAMODB_TABLE_NAME, S3_BUCKET_NAME
-from src.services.aws_clients import get_dynamodb_resource, get_s3_client
+from src.services.image_service import upload_image as upload_image_service
 
 ALLOWED_FILE_EXTENSIONS = {"jpg", "jpeg", "png", "gif"}
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024
@@ -84,37 +81,14 @@ def handler(event, context):
     except ValueError as exc:
         return _response(400, {"message": str(exc)})
 
-    image_id = str(uuid.uuid4())
-    s3_key = f"images/{image_id}.{validated_data['fileExtension']}"
-    created_at = datetime.now(timezone.utc).isoformat()
-
     try:
-        s3_client = get_s3_client()
-        dynamodb = get_dynamodb_resource()
-        table = dynamodb.Table(DYNAMODB_TABLE_NAME)
-
-        s3_client.put_object(
-            Bucket=S3_BUCKET_NAME,
-            Key=s3_key,
-            Body=validated_data["imageBytes"],
+        image_id, _s3_key, _created_at = upload_image_service(
+            user_id=validated_data["userId"],
+            title=validated_data["title"],
+            tags=validated_data["tags"],
+            image_bytes=validated_data["imageBytes"],
+            file_extension=validated_data["fileExtension"],
         )
-        try:
-            table.put_item(
-                Item={
-                    "imageId": image_id,
-                    "userId": validated_data["userId"],
-                    "title": validated_data["title"],
-                    "tags": validated_data["tags"],
-                    "s3Key": s3_key,
-                    "createdAt": created_at,
-                }
-            )
-        except Exception:
-            try:
-                s3_client.delete_object(Bucket=S3_BUCKET_NAME, Key=s3_key)
-            except Exception:
-                pass
-            return _response(500, {"message": "Failed to upload image."})
     except Exception:
         return _response(500, {"message": "Failed to upload image."})
 
