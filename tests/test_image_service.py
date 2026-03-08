@@ -7,6 +7,7 @@ class FakeS3Client:
     def __init__(self):
         self.put_object_calls = []
         self.delete_object_calls = []
+        self.generate_presigned_url_calls = []
 
     def put_object(self, **kwargs):
         self.put_object_calls.append(kwargs)
@@ -14,17 +15,29 @@ class FakeS3Client:
     def delete_object(self, **kwargs):
         self.delete_object_calls.append(kwargs)
 
+    def generate_presigned_url(self, client_method, Params, ExpiresIn):
+        self.generate_presigned_url_calls.append(
+            {"client_method": client_method, "Params": Params, "ExpiresIn": ExpiresIn}
+        )
+        return "https://example.local/presigned"
+
 
 class FakeDynamoTable:
     def __init__(self):
         self.put_item_calls = []
+        self.get_item_calls = []
         self.query_calls = []
         self.scan_calls = []
+        self.get_item_result = {}
         self.query_result = {"Items": []}
         self.scan_result = {"Items": []}
 
     def put_item(self, **kwargs):
         self.put_item_calls.append(kwargs)
+
+    def get_item(self, **kwargs):
+        self.get_item_calls.append(kwargs)
+        return self.get_item_result
 
     def query(self, **kwargs):
         self.query_calls.append(kwargs)
@@ -187,3 +200,57 @@ def test_list_images_service_uses_scan_with_tag_only(monkeypatch):
     assert scan_call["Limit"] == 15
     assert "FilterExpression" in scan_call
     assert len(fake_table.query_calls) == 0
+
+
+def test_get_image_service_returns_none_when_not_found(monkeypatch):
+    fake_s3 = FakeS3Client()
+    fake_table = FakeDynamoTable()
+    fake_table.get_item_result = {}
+    fake_dynamo = FakeDynamoResource(fake_table)
+
+    monkeypatch.setattr(image_service, "get_s3_client", lambda: fake_s3)
+    monkeypatch.setattr(image_service, "get_dynamodb_resource", lambda: fake_dynamo)
+
+    result = image_service.get_image("missing-id")
+
+    assert result is None
+    assert fake_table.get_item_calls == [{"Key": {"imageId": "missing-id"}}]
+    assert len(fake_s3.generate_presigned_url_calls) == 0
+
+
+def test_get_image_service_returns_metadata_with_download_url(monkeypatch):
+    fake_s3 = FakeS3Client()
+    fake_table = FakeDynamoTable()
+    fake_table.get_item_result = {
+        "Item": {
+            "imageId": "img-1",
+            "userId": "user-1",
+            "title": "Sample",
+            "tags": ["cat"],
+            "s3Key": "images/img-1.png",
+            "createdAt": "2026-03-08T00:00:00+00:00",
+        }
+    }
+    fake_dynamo = FakeDynamoResource(fake_table)
+
+    monkeypatch.setattr(image_service, "get_s3_client", lambda: fake_s3)
+    monkeypatch.setattr(image_service, "get_dynamodb_resource", lambda: fake_dynamo)
+
+    result = image_service.get_image("img-1")
+
+    assert result == {
+        "imageId": "img-1",
+        "userId": "user-1",
+        "title": "Sample",
+        "tags": ["cat"],
+        "s3Key": "images/img-1.png",
+        "createdAt": "2026-03-08T00:00:00+00:00",
+        "downloadUrl": "https://example.local/presigned",
+    }
+    assert fake_s3.generate_presigned_url_calls == [
+        {
+            "client_method": "get_object",
+            "Params": {"Bucket": "image-service-bucket", "Key": "images/img-1.png"},
+            "ExpiresIn": 3600,
+        }
+    ]

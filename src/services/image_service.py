@@ -80,3 +80,26 @@ def list_images(limit: int, last_evaluated_key=None, user_id=None, tag=None):
 
     items = [_to_image_metadata(item) for item in result.get("Items", [])]
     return items, result.get("LastEvaluatedKey")
+
+
+def get_image(image_id: str):
+    dynamodb = get_dynamodb_resource()
+    s3_client = get_s3_client()
+    table = dynamodb.Table(DYNAMODB_TABLE_NAME)
+
+    result = table.get_item(Key={"imageId": image_id})
+    item = result.get("Item")
+    if not item:
+        return None
+
+    metadata = _to_image_metadata(item)
+    download_url = s3_client.generate_presigned_url(
+        "get_object",
+        Params={"Bucket": S3_BUCKET_NAME, "Key": metadata["s3Key"]},
+        ExpiresIn=3600,
+    )
+
+    return {
+        **metadata,
+        "downloadUrl": download_url,
+    }
