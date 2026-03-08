@@ -7,9 +7,13 @@ from src.handlers import upload_image
 class FakeS3Client:
     def __init__(self):
         self.put_object_calls = []
+        self.delete_object_calls = []
 
     def put_object(self, **kwargs):
         self.put_object_calls.append(kwargs)
+
+    def delete_object(self, **kwargs):
+        self.delete_object_calls.append(kwargs)
 
 
 class FakeDynamoTable:
@@ -50,7 +54,7 @@ def test_upload_image_handler_success(monkeypatch):
 
     response = upload_image.handler(event, None)
 
-    assert response["statusCode"] == 200
+    assert response["statusCode"] == 201
     body = json.loads(response["body"])
     assert body == {
         "imageId": "fixed-image-id",
@@ -104,6 +108,43 @@ def test_upload_image_handler_invalid_base64():
     assert "not valid base64" in json.loads(response["body"])["message"]
 
 
+def test_upload_image_handler_invalid_file_extension():
+    event = {
+        "body": json.dumps(
+            {
+                "userId": "u1",
+                "title": "t1",
+                "tags": [],
+                "imageBase64": base64.b64encode(b"image-bytes").decode("utf-8"),
+                "fileExtension": "bmp",
+            }
+        )
+    }
+
+    response = upload_image.handler(event, None)
+    assert response["statusCode"] == 400
+    assert "must be one of: jpg, jpeg, png, gif" in json.loads(response["body"])["message"]
+
+
+def test_upload_image_handler_rejects_image_larger_than_5mb():
+    oversized_bytes = b"a" * (5 * 1024 * 1024 + 1)
+    event = {
+        "body": json.dumps(
+            {
+                "userId": "u1",
+                "title": "t1",
+                "tags": [],
+                "imageBase64": base64.b64encode(oversized_bytes).decode("utf-8"),
+                "fileExtension": "jpg",
+            }
+        )
+    }
+
+    response = upload_image.handler(event, None)
+    assert response["statusCode"] == 400
+    assert "exceeds 5 MB limit" in json.loads(response["body"])["message"]
+
+
 def test_upload_image_handler_returns_500_on_s3_failure(monkeypatch):
     class FailingS3Client:
         def put_object(self, **kwargs):
@@ -127,3 +168,35 @@ def test_upload_image_handler_returns_500_on_s3_failure(monkeypatch):
     response = upload_image.handler(event, None)
     assert response["statusCode"] == 500
     assert json.loads(response["body"])["message"] == "Failed to upload image."
+
+
+def test_upload_image_handler_cleans_up_s3_if_dynamodb_write_fails(monkeypatch):
+    class FailingDynamoTable:
+        def put_item(self, **kwargs):
+            raise RuntimeError("ddb failure")
+
+    fake_s3 = FakeS3Client()
+    fake_dynamo = FakeDynamoResource(FailingDynamoTable())
+
+    monkeypatch.setattr(upload_image, "get_s3_client", lambda: fake_s3)
+    monkeypatch.setattr(upload_image, "get_dynamodb_resource", lambda: fake_dynamo)
+    monkeypatch.setattr(upload_image.uuid, "uuid4", lambda: "fixed-image-id")
+
+    payload = {
+        "userId": "user-1",
+        "title": "Sample image",
+        "tags": [],
+        "imageBase64": base64.b64encode(b"image-bytes").decode("utf-8"),
+        "fileExtension": "png",
+    }
+    event = {"body": json.dumps(payload)}
+
+    response = upload_image.handler(event, None)
+
+    assert response["statusCode"] == 500
+    assert len(fake_s3.put_object_calls) == 1
+    assert len(fake_s3.delete_object_calls) == 1
+    assert fake_s3.delete_object_calls[0] == {
+        "Bucket": "image-service-bucket",
+        "Key": "images/fixed-image-id.png",
+    }

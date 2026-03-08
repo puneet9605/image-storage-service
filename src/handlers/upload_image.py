@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 from src.config import DYNAMODB_TABLE_NAME, S3_BUCKET_NAME
 from src.services.aws_clients import get_dynamodb_resource, get_s3_client
 
+ALLOWED_FILE_EXTENSIONS = {"jpg", "jpeg", "png", "gif"}
+MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024
+
 
 def _response(status_code: int, body: dict) -> dict:
     return {
@@ -53,11 +56,17 @@ def _validate_input(payload: dict) -> dict:
         raise ValueError("imageBase64 must be a non-empty base64 string.")
     if not file_extension:
         raise ValueError("fileExtension must be a non-empty string.")
+    if file_extension not in ALLOWED_FILE_EXTENSIONS:
+        raise ValueError(
+            "fileExtension must be one of: jpg, jpeg, png, gif."
+        )
 
     try:
         image_bytes = base64.b64decode(image_base64, validate=True)
     except Exception as exc:
         raise ValueError("imageBase64 is not valid base64.") from exc
+    if len(image_bytes) > MAX_IMAGE_SIZE_BYTES:
+        raise ValueError("Decoded image size exceeds 5 MB limit.")
 
     return {
         "userId": user_id.strip(),
@@ -89,21 +98,27 @@ def handler(event, context):
             Key=s3_key,
             Body=validated_data["imageBytes"],
         )
-
-        table.put_item(
-            Item={
-                "imageId": image_id,
-                "userId": validated_data["userId"],
-                "title": validated_data["title"],
-                "tags": validated_data["tags"],
-                "s3Key": s3_key,
-                "createdAt": created_at,
-            }
-        )
+        try:
+            table.put_item(
+                Item={
+                    "imageId": image_id,
+                    "userId": validated_data["userId"],
+                    "title": validated_data["title"],
+                    "tags": validated_data["tags"],
+                    "s3Key": s3_key,
+                    "createdAt": created_at,
+                }
+            )
+        except Exception:
+            try:
+                s3_client.delete_object(Bucket=S3_BUCKET_NAME, Key=s3_key)
+            except Exception:
+                pass
+            return _response(500, {"message": "Failed to upload image."})
     except Exception:
         return _response(500, {"message": "Failed to upload image."})
 
     return _response(
-        200,
+        201,
         {"imageId": image_id, "message": "Image uploaded successfully"},
     )
