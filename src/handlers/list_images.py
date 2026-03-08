@@ -1,7 +1,10 @@
 import base64
 import json
+import logging
 
 from src.services.image_service import list_images as list_images_service
+
+logger = logging.getLogger(__name__)
 
 
 def _response(status_code: int, body: dict) -> dict:
@@ -72,6 +75,7 @@ def handler(event, context):
             tag=tag,
         )
     except Exception:
+        logger.exception("Unexpected error while listing images.")
         return _response(500, {"message": "Failed to list images."})
 
     return _response(

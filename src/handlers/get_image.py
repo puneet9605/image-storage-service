@@ -1,6 +1,9 @@
 import json
+import logging
 
 from src.services.image_service import get_image as get_image_service
+
+logger = logging.getLogger(__name__)
 
 
 def _response(status_code: int, body: dict) -> dict:
@@ -30,6 +33,7 @@ def handler(event, context):
         if not image:
             return _response(404, {"message": "Image not found."})
     except Exception:
+        logger.exception("Unexpected error while getting image.")
         return _response(500, {"message": "Failed to get image."})
 
     return _response(200, image)

@@ -1,7 +1,10 @@
 import base64
 import json
+import logging
 
 from src.services.image_service import upload_image as upload_image_service
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_FILE_EXTENSIONS = {"jpg", "jpeg", "png", "gif"}
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024
@@ -90,6 +93,7 @@ def handler(event, context):
             file_extension=validated_data["fileExtension"],
         )
     except Exception:
+        logger.exception("Unexpected error while uploading image.")
         return _response(500, {"message": "Failed to upload image."})
 
     return _response(
