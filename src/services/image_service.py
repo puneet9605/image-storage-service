@@ -1,6 +1,8 @@
 import uuid
 from datetime import datetime, timezone
 
+from boto3.dynamodb.conditions import Attr, Key
+
 from src.config import DYNAMODB_TABLE_NAME, S3_BUCKET_NAME
 from src.services.aws_clients import get_dynamodb_resource, get_s3_client
 
@@ -38,3 +40,43 @@ def upload_image(user_id: str, title: str, tags: list, image_bytes: bytes, file_
         raise
 
     return image_id, s3_key, created_at
+
+
+def _to_image_metadata(item: dict) -> dict:
+    return {
+        "imageId": item.get("imageId"),
+        "userId": item.get("userId"),
+        "title": item.get("title"),
+        "tags": item.get("tags", []),
+        "s3Key": item.get("s3Key"),
+        "createdAt": item.get("createdAt"),
+    }
+
+
+def list_images(limit: int, last_evaluated_key=None, user_id=None, tag=None):
+    dynamodb = get_dynamodb_resource()
+    table = dynamodb.Table(DYNAMODB_TABLE_NAME)
+
+    if user_id:
+        query_kwargs = {
+            "IndexName": "userId-createdAt-index",
+            "KeyConditionExpression": Key("userId").eq(user_id),
+            "Limit": limit,
+        }
+        if last_evaluated_key:
+            query_kwargs["ExclusiveStartKey"] = last_evaluated_key
+        if tag:
+            query_kwargs["FilterExpression"] = Attr("tags").contains(tag)
+
+        result = table.query(**query_kwargs)
+    else:
+        scan_kwargs = {"Limit": limit}
+        if last_evaluated_key:
+            scan_kwargs["ExclusiveStartKey"] = last_evaluated_key
+        if tag:
+            scan_kwargs["FilterExpression"] = Attr("tags").contains(tag)
+
+        result = table.scan(**scan_kwargs)
+
+    items = [_to_image_metadata(item) for item in result.get("Items", [])]
+    return items, result.get("LastEvaluatedKey")
